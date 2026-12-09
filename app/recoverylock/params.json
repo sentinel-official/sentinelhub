@@ -1,0 +1,14 @@
+{
+  "chain_id": "sentinelhub-2",
+  "activation_height": "SET_BEFORE_TAG",
+  "expiry_time": "SET_BEFORE_TAG",
+  "list_count": 546,
+  "list_sha256": "a0bfe7219204512ef615330f47cf8a71f408ab7f8adc6ab3dfd3b7fd9f41175e",
+  "recovery_address": "sent1ng0kmvd2rz7mzh9x6227n8mqc43whn58ngryta",
+  "fee_payers": [
+    "sent1mhwea2pnk7td6pt44fwl2r8vx4nhm2dc623pl5",
+    "sent1m0rl5rjq8djmzm9heqzhwlxd8l7aj4v3hmqpfw"
+  ],
+  "exit_codes": {},
+  "test_values": false
+}

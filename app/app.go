@@ -30,6 +30,7 @@ import (
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	"github.com/sentinel-official/sentinelhub/v12/app/ante"
+	"github.com/sentinel-official/sentinelhub/v12/app/recoverylock"
 )
 
 const (
@@ -67,11 +68,15 @@ func NewApp(
 		panic("failed to read the wasm config: " + err.Error())
 	}
 
+	lockConfig, requireLockManifest := recoverylock.LoadForApp(appOpts)
+
+	lock := recoverylock.New(lockConfig, baseApp.LastBlockHeight)
+
 	var (
 		storeKeys = NewStoreKeys()
 		keepers   = NewKeepers(
 			baseApp, bech32Prefix, BlockedAccAddrs(), encCfg, homeDir, invCheckPeriod, storeKeys,
-			ModuleAccPerms(), skipUpgradeHeights, wasmConfig, wasmOpts,
+			ModuleAccPerms(), skipUpgradeHeights, wasmConfig, wasmOpts, lock,
 		)
 		mm = NewModuleManager(baseApp.DeliverTx, encCfg, keepers, baseApp.MsgServiceRouter(), skipGenesisInvariants)
 		sm = NewSimulationManager(encCfg, keepers, baseApp.MsgServiceRouter())
@@ -89,16 +94,24 @@ func NewApp(
 	app.mm.RegisterInvariants(keepers.CrisisKeeper)
 
 	configurator := sdkmodule.NewConfigurator(encCfg.Codec, app.MsgServiceRouter(), app.GRPCQueryRouter())
-	app.mm.RegisterServices(configurator)
+	app.mm.RegisterServices(recoverylock.Configurator{Configurator: configurator, Lock: lock})
 
 	app.MountKVStores(app.KVKeys())
 	app.MountMemoryStores(app.MemoryKeys())
 	app.MountTransientStores(app.TransientKeys())
 
-	app.SetupAnteHandler(wasmConfig)
-	app.SetBeginBlocker(app.BeginBlocker)
+	app.SetupAnteHandler(wasmConfig, lock)
+	app.SetBeginBlocker(func(ctx sdk.Context, req abcitypes.RequestBeginBlock) abcitypes.ResponseBeginBlock {
+		requireLockManifest(req.Header.ChainID)
+
+		return app.BeginBlocker(ctx, req)
+	})
 	app.SetEndBlocker(app.EndBlocker)
-	app.SetInitChainer(app.InitChainer)
+	app.SetInitChainer(func(ctx sdk.Context, req abcitypes.RequestInitChain) abcitypes.ResponseInitChain {
+		requireLockManifest(req.ChainId)
+
+		return app.InitChainer(ctx, req)
+	})
 	app.SetUpgradeHandler(configurator)
 	app.SetUpgradeStoreLoader()
 	app.RegisterSnapshotExtensions()
@@ -122,7 +135,7 @@ func (a *App) LegacyAmino() *codec.LegacyAmino {
 }
 
 func (a *App) BeginBlocker(ctx sdk.Context, req abcitypes.RequestBeginBlock) abcitypes.ResponseBeginBlock {
-	return a.mm.BeginBlock(ctx, req)
+	return a.mm.BeginBlock(recoverylock.BeginBlockContext(ctx), req)
 }
 
 func (a *App) EndBlocker(ctx sdk.Context, req abcitypes.RequestEndBlock) abcitypes.ResponseEndBlock {
@@ -178,9 +191,10 @@ func (a *App) ModuleAccountAddrs() map[string]bool {
 	return addrs
 }
 
-func (a *App) SetupAnteHandler(wasmConfig wasmtypes.WasmConfig) {
+func (a *App) SetupAnteHandler(wasmConfig wasmtypes.WasmConfig, lock *recoverylock.Lock) {
 	handler, err := ante.NewHandler(
 		ante.HandlerOptions{
+			BeforeFee: recoverylock.Ante{Lock: lock},
 			HandlerOptions: authante.HandlerOptions{
 				AccountKeeper:   a.AccountKeeper,
 				BankKeeper:      a.BankKeeper,
@@ -197,7 +211,7 @@ func (a *App) SetupAnteHandler(wasmConfig wasmtypes.WasmConfig) {
 		panic("failed to create the ante handler: " + err.Error())
 	}
 
-	a.SetAnteHandler(handler)
+	a.SetAnteHandler(lock.Authenticate(handler))
 }
 
 func (a *App) SetUpgradeStoreLoader() {
@@ -218,6 +232,7 @@ func (a *App) SetUpgradeStoreLoader() {
 }
 
 func (a *App) SetUpgradeHandler(configurator sdkmodule.Configurator) {
+	a.UpgradeKeeper.SetUpgradeHandler(recoverylock.UpgradeName, recoverylock.UpgradeHandler)
 	a.UpgradeKeeper.SetUpgradeHandler(
 		UpgradeName,
 		UpgradeHandler(a.Codec, a.mm, configurator, a.Keepers, a.KV(upgradetypes.StoreKey)),

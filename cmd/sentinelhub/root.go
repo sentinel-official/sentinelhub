@@ -21,6 +21,7 @@ import (
 	"github.com/spf13/viper"
 
 	"github.com/sentinel-official/sentinelhub/v12/app"
+	"github.com/sentinel-official/sentinelhub/v12/app/recoverylock"
 )
 
 func moduleInitFlags(cmd *cobra.Command) {
@@ -146,6 +147,11 @@ func NewRootCmd(homeDir string) *cobra.Command {
 			if err := overwriteAppConfig(); err != nil {
 				return fmt.Errorf("overwriting app config: %w", err)
 			}
+		}
+
+		serverCtx := server.GetServerContextFromCmd(cmd)
+		if err := recoverylock.CheckNodeStartup(serverCtx.Config, serverCtx.Viper.GetBool("with-tendermint")); err != nil {
+			return fmt.Errorf("start Sentinel Hub: %w", err)
 		}
 
 		return startCmdRunE(cmd, args)

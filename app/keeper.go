@@ -61,6 +61,7 @@ import (
 	ibcexported "github.com/cosmos/ibc-go/v7/modules/core/exported"
 	ibckeeper "github.com/cosmos/ibc-go/v7/modules/core/keeper"
 
+	"github.com/sentinel-official/sentinelhub/v12/app/recoverylock"
 	custommintkeeper "github.com/sentinel-official/sentinelhub/v12/x/mint/keeper"
 	customminttypes "github.com/sentinel-official/sentinelhub/v12/x/mint/types"
 	oraclekeeper "github.com/sentinel-official/sentinelhub/v12/x/oracle/keeper"
@@ -158,7 +159,7 @@ func (k *Keepers) SetParamSubspaces(app *baseapp.BaseApp) {
 func NewKeepers(
 	app *baseapp.BaseApp, bech32Prefix string, blockedAddrs map[string]bool, encCfg EncodingConfig, homeDir string,
 	invCheckPeriod uint, keys StoreKeys, mAccPerms map[string][]string, skipUpgradeHeights map[int64]bool,
-	wasmConfig wasmtypes.WasmConfig, wasmOpts []wasmkeeper.Option,
+	wasmConfig wasmtypes.WasmConfig, wasmOpts []wasmkeeper.Option, lock *recoverylock.Lock,
 ) (k Keepers) {
 	govModuleAddr := authtypes.NewModuleAddress(govtypes.ModuleName).String()
 
@@ -198,8 +199,12 @@ func NewKeepers(
 		encCfg.Codec, encCfg.Amino, keys.KV(slashingtypes.StoreKey), k.StakingKeeper, govModuleAddr,
 	)
 
+	lock.SetDistribution(k.DistributionKeeper)
 	k.StakingKeeper.SetHooks(
-		stakingtypes.NewMultiStakingHooks(k.DistributionKeeper.Hooks(), k.SlashingKeeper.Hooks()),
+		stakingtypes.NewMultiStakingHooks(
+			recoverylock.DistributionHooks{StakingHooks: k.DistributionKeeper.Hooks(), Lock: lock, Store: k.DistributionKeeper},
+			k.SlashingKeeper.Hooks(),
+		),
 	)
 
 	k.EvidenceKeeper = *evidencekeeper.NewKeeper(
@@ -215,6 +220,8 @@ func NewKeepers(
 	k.GroupKeeper = groupkeeper.NewKeeper(
 		keys.KV(group.StoreKey), encCfg.Codec, app.MsgServiceRouter(), k.AccountKeeper, groupConfig,
 	)
+
+	lock.SetGroup(k.GroupKeeper)
 
 	k.MintKeeper = mintkeeper.NewKeeper(
 		encCfg.Codec, keys.KV(minttypes.StoreKey), k.StakingKeeper, k.AccountKeeper, k.BankKeeper,
@@ -276,6 +283,8 @@ func NewKeepers(
 	)
 
 	// Other keepers
+	lock.SetVPN(&k.VPNKeeper.Session, &k.VPNKeeper.Subscription)
+
 	k.ScopedWasmKeeper = k.CapabilityKeeper.ScopeToModule(wasmtypes.ModuleName)
 
 	wasmCapabilities := "iterator,staking,stargate,cosmwasm_1_1,cosmwasm_1_2"
@@ -289,6 +298,9 @@ func NewKeepers(
 	)
 
 	govConfig := govtypes.DefaultConfig()
+
+	lock.SetWasm(k.WasmKeeper)
+
 	k.GovKeeper = govkeeper.NewKeeper(
 		encCfg.Codec, keys.KV(govtypes.StoreKey), k.AccountKeeper, k.BankKeeper, k.StakingKeeper,
 		app.MsgServiceRouter(), govConfig, govModuleAddr,
